@@ -1,4 +1,5 @@
 import {spawn} from 'node:child_process';
+import {readQuotaKey} from './key-file.js';
 import {createLinuxPower} from './linux-power.js';
 import {createController} from './controller.js';
 
@@ -10,6 +11,9 @@ export async function setup(ctx){
   const model=async id=>{const s=await ctx.session.get({sessionID:id});return s.model?.providerID&&s.model?.id?{...s.model,agent:s.agent??null}:null;};
   const sameModel=async s=>{const m=await model(s.id);return !!m&&m.providerID===s.model.providerID&&m.id===s.model.id&&(m.variant??null)===(s.model.variant??null)&&m.agent===s.model.agent;};
   async function key(){
+    // Explicit, quota-only configuration takes precedence over the inference account.
+    try{const local=await readQuotaKey();if(local)return local;}catch{return null;}
+    if(process.env.OPENCODE_GO_API_KEY)return process.env.OPENCODE_GO_API_KEY;
     // Use the active Go integration when exposed by the host. Never persist or print it.
     try{const provider=await ctx.provider.get({providerID:'opencode-go'});const integration=provider.data?.integrationID;
       // OpenCode 2.4 may bind Go to the shared Console integration. Resolve only the provider's actual connection.
@@ -19,7 +23,7 @@ export async function setup(ctx){
       // Browser sign-in credentials are not personal API keys; the documented usage endpoint requires a key.
     }catch{}
     // Explicit, Go-only fallback. Do not use a generic Zen API key implicitly.
-    return process.env.OPENCODE_GO_API_KEY||null;
+    return null;
   }
   async function quota(){const token=await key();if(!token)throw {status:401};let r;try{r=await fetch(endpoint,{headers:{Authorization:`Bearer ${token}`},redirect:'error',signal:AbortSignal.timeout(15000)});}catch{throw {message:'Network or timeout'};}
     if(!r.ok)throw {status:r.status};try{return await r.json();}catch{return null;}}
