@@ -11,7 +11,13 @@ export async function setup(ctx){
   const sameModel=async s=>{const m=await model(s.id);return !!m&&m.providerID===s.model.providerID&&m.id===s.model.id&&(m.variant??null)===(s.model.variant??null)&&m.agent===s.model.agent;};
   async function key(){
     // Use the active Go integration when exposed by the host. Never persist or print it.
-    try{const c=await ctx.integration.connection.active('opencode-go');const v=c?await ctx.integration.connection.resolve(c):null;if(v?.type==='key'&&typeof v.key==='string'&&v.key)return v.key;}catch{}
+    try{const provider=await ctx.provider.get({providerID:'opencode-go'});const integration=provider.data?.integrationID;
+      // OpenCode 2.4 may bind Go to the shared Console integration. Resolve only the provider's actual connection.
+      if(!['opencode','opencode-go'].includes(integration))return null;
+      const c=await ctx.integration.connection.active(integration);const v=c?await ctx.integration.connection.resolve(c):null;
+      if(v?.type==='key'&&typeof v.key==='string'&&v.key)return v.key;
+      // Browser sign-in credentials are not personal API keys; the documented usage endpoint requires a key.
+    }catch{}
     // Explicit, Go-only fallback. Do not use a generic Zen API key implicitly.
     return process.env.OPENCODE_GO_API_KEY||null;
   }
