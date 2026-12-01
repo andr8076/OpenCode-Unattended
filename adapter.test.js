@@ -20,7 +20,7 @@ test('status and refusal notices cannot wake the model; both command aliases reg
     for(const text of ['settings','suspend on shutdown on','resume','stop','Smoke objective'])
       await f.commands.get('unattend').execute({sessionID:'smoke',prompt:{text}});
     assert.equal(f.notices.length,5);
-    for(const notice of f.notices){assert.equal(notice.resume,false);assert.equal(notice.sessionID,'smoke');}
+    for(const notice of f.notices){assert.equal(notice.resume,false);assert.equal(notice.sessionID,'smoke');assert.equal(notice.metadata.unattendedLocalNotice,true);}
     const settings=JSON.parse(f.notices[0].text);
     assert.equal(settings.settings.autoShutdown,false);assert.equal(settings.settings.autoSuspend,false);
     assert.equal(settings.localShutdownAvailable,false);assert.equal(settings.localSuspendAvailable,false);

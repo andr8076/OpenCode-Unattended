@@ -41,7 +41,7 @@ export async function setup(ctx){
     suspendAllowed:process.platform==='linux'&&ctx.options?.allowLocalSuspend===true&&ctx.options?.wakeTestPassed===true,
     save:s=>ctx.storage.set(`checkpoint/${s.id}`,clean(s)),load:id=>ctx.storage.get(`checkpoint/${id}`),
     // Status and checkpoint notices must never wake a paused or completed model.
-    notify:(id,text)=>ctx.session.synthetic({sessionID:id,text,resume:false}),
+    notify:(id,text)=>ctx.session.synthetic({sessionID:id,text,resume:false,description:'OpenCode Unattended',metadata:{unattendedLocalNotice:true}}),
     model,sameModel,quota,
     log:msg=>console.error(`[unattended-local] ${msg}`),
     ...power,
