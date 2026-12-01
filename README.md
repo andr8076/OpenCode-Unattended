@@ -1,0 +1,138 @@
+# OpenCode Unattended — v0.2.0 development preview
+
+An opt-in, session-scoped OpenCode 2 server plugin for continuous task execution, quota-aware recovery, durable checkpoints, and optional timed Linux suspension and poweroff. This is a new implementation, not a fork of another plugin. Its controller and policy are unit-tested; the live OpenCode SDK integration has not been tested yet. Do not rely on it for unattended production work until the integration checks below pass on your machine.
+
+## Defaults and behavior
+
+- Normal sessions are not enrolled automatically. Start with `/unattended <objective>`; do not run native `/goal`, other auto-continue plugins or other automation loops in that same session.
+- The plugin continues the original objective after execution ends, including clean stops and unfinished milestones. It asks for compact progress reports and uses a separate same-model review only when completion is proposed.
+- Rolling quota reset within 60 minutes: wait, then query quota again before continuing. Reset beyond 60 minutes, weekly quota or monthly quota exhausted: checkpoint and pause. If timed suspension is explicitly enabled, a verified rolling reset 15 minutes–5 hours away can instead trigger timed sleep, with a 60-second wake buffer. Weekly/monthly exhaustion never triggers sleep.
+- Network/provider errors: retry at 30-second intervals for a maximum of one hour from the first failure, not one hour from each retry. Known authorization/payment failures and unknown failures pause without shutdown.
+- Context overflow: request native compaction, then continue. Repeated compaction failures are bounded. Tests should be fixed and rerun before a completion candidate is accepted.
+- Model and agent selection are checked before every new round. The plugin does not change models, purchase anything or grant agent permissions. The instruction to avoid subagents is advisory, not a security sandbox; audit your other agents, tools and paid-provider configuration separately.
+- 100 automatic rounds and six rounds without a changed checkpoint are the preview's default circuit breakers; both may be adjusted with plugin options. A stall pauses without shutdown. Checkpoint reports are a heuristic, not a filesystem progress detector.
+- Automatic shutdown is **off by default**, including after restart and manual resume. When explicitly armed, eligible pauses (long quota wait/exhausted quota/one-hour outage) may trigger a five-minute, cancellable shutdown. Completion shutdown additionally requires a successful user-configured verification command. Without a configured verification command, completion ends after the AI review and leaves the computer on.
+- Manual stop, agent-reported blockers, safety-limit pauses, unknown errors and payment/authentication failures never shut down the machine.
+- This uses `systemctl poweroff` without sudo or force. On Linux, sleep and idle inhibition are acquired with `systemd-inhibit`; acquisition must be confirmed or the unattended task pauses. These temporary locks are released at exit/pause and before intentional timed sleep, then reacquired after wake. Automatic power actions also require one locked, idle, active local graphical session belonging to the current user, no other observed active OpenCode work, and non-interactive OS permission. No force flags or inhibitor bypasses are used. Shutdown is not appropriate for servers running on remote machines. New observed execution in any session cancels pending shutdown; the preview cannot guarantee knowledge of other already-running sessions, unrelated processes or background jobs. Only arm it when those are safe to stop.
+
+## Installation — manual, for a test project first
+
+1. Check `opencode --version`. This targets the documented OpenCode 2 server Promise API, not 1.x. Exact installed-version compatibility must be established before use.
+2. Extract this directory to a stable location such as `~/.local/share/opencode-plugins/unattended`. Run `node --test` inside the directory (Node 22 or compatible). Install the compatible `@opencode/plugin` dependency using your usual package manager if the host requires it. `package.json` uses `latest` provisionally; pin a verified matching version for deployment.
+3. Back up your existing OpenCode config. In a **test project's** `opencode.json(c)`, append this plugin entry to the existing `plugins` array (do not replace other settings). Substitute the actual absolute directory, not the example placeholder:
+
+```json
+{
+  "package": "/home/YOUR_USER/.local/share/opencode-plugins/unattended",
+  "options": {
+    "allowLocalShutdown": false,
+    "allowLocalSuspend": false,
+    "wakeTestPassed": false,
+    "maxRounds": 100,
+    "maxNoProgress": 6
+  }
+}
+```
+
+4. Restart the OpenCode server and select a Go model. The adapter first tries the active `opencode-go` integration key using the documented credential API. If it cannot resolve the key, provide the same Go account's key via `OPENCODE_GO_API_KEY` in the server's environment. Do not paste the key into a prompt, project config, or logs. If Go quota cannot be verified, the controller pauses instead of sending inference requests. The fallback key must match the model's actual account. The quota endpoint is fixed to HTTPS on opencode.ai, and redirects are refused.
+5. Run `/unattended settings` to verify command registration. Check server logs if the command is missing. Test the mode with a disposable project and a small bounded coding request. Verify normal sessions are unchanged and quotas/checkpoints are correctly reported.
+6. Only after testing, for a specific trusted local project, you may set `allowLocalShutdown: true` and a user-selected test argv, e.g. `"verificationCommand": ["npm", "test"]` for a project that actually uses npm. This executes the fixed user-configured command directly, without shell interpolation, in the plugin location directory, with a ten-minute timeout. A test failure returns to implementation. This command runs with the server's OS permissions: configure only commands you trust, in trusted projects. It is not a substitute for checking every requirement. Restart the server after changing plugin options. Then use `/unattended shutdown on` while the task is active. Keep actual poweroff disabled during smoke tests.
+
+## Commands
+
+| Command | Effect |
+| --- | --- |
+| `/unattended Implement ...` | Enroll this session and start work |
+| `/unattended resume` | Resume a saved checkpoint in the same session, shutdown disarmed |
+| `/unattended status` | Show state, reason, model, quota/reset checkpoint and pending shutdown |
+| `/unattended settings` | Show policy defaults and current session state |
+| `/unattended stop` | Stop and interrupt without shutdown |
+| `/unattended shutdown on` | Arm this active task, if local capability enabled |
+| `/unattended shutdown off` | Disarm and cancel any pending poweroff |
+| `/unattend suspend on` | Arm timed sleep for this active task, if local capability and hardware test are enabled |
+| `/unattend suspend off` | Disarm timed sleep; cancel pending countdown |
+| `/unattend suspend on shutdown on` | Arm both independently for the active unattended task |
+| `/unattend suspend on shutdown on -- Implement ...` | Start a new unattended task with both explicitly armed |
+| `/unattend suspend on shutdown on -- resume` | Resume the saved session with both explicitly armed |
+
+`/unattend` and `/unattended` are exact aliases. Without arguments, either displays status. Settings-only commands require an active unattended task to turn power features on. They can change during active execution or a quota wait. Both features are disarmed on a manual resume unless explicitly selected again; an ordinary suspend/resume preserves them in memory. Power options are session-local, not global defaults. The status includes the most recent quota snapshot, next action, capability gates and pending timers.
+
+## Timed suspension — optional Linux setup
+
+This version uses a **systemd system wake timer** (`WakeSystem=yes`), which requires privileged timer creation and hardware wake support. It does not write or clear the RTC alarm directly. The plugin refuses to compete with an existing visible RTC alarm or another helper-managed timer. It uses `systemctl --no-ask-password --check-inhibitors=yes suspend`, not direct kernel sleep or forced sleep. The timer fires a harmless `/usr/bin/true` service; the existing desktop and agent session resume from RAM. A locked screen does not require automatic login. No permanent KDE, login or sleep configuration is modified.
+
+Power commands remain unavailable until explicitly enabled in plugin options. The actual wake timer requires a narrowly scoped, reviewed, root-owned helper. **Do not grant sudo access to the project directory, node, python, systemd-run, rtcwake, systemctl, or a shell.** Install only the supplied helper as root, after inspecting it, and only on a trusted local machine. This is manual setup, not an automatic installation:
+
+```bash
+sudo install -d -o root -g root -m 0755 /usr/local/libexec
+sudo install -o root -g root -m 0755 opencode-unattend-wake /usr/local/libexec/opencode-unattend-wake
+sudo visudo -f /etc/sudoers.d/opencode-unattend-wake
+```
+
+In that sudoers file, replace `YOUR_USER` with your actual Linux username (sudo 1.9.10+ supports the anchored argument regex):
+
+```sudoers
+YOUR_USER ALL=(root) NOPASSWD: /usr/local/libexec/opencode-unattend-wake ^(arm|cancel) [0-9]+$
+```
+
+Validate with `sudo visudo -c`. The helper accepts only `arm` or `cancel` plus a numeric epoch. Arm is limited to 60 seconds–5 hours plus buffer, rejects existing alarms/other helper timers, creates a fixed-purpose transient unit and checks its active wake property. Cancel targets only the exact timer for the invoking user and epoch. Do not run OpenCode as root. The helper is not a security sandbox: any process running as the permitted user can invoke these narrow operations, so keep ordinary agent permissions appropriately restricted.
+
+### One-time controlled wake test (save all work first)
+
+Do this **only when physically at the PC**, with no important background work or other users. Do not enable unattended suspension yet. The following commands intentionally schedule wake and suspend; they are not part of automated tests. Keep the epoch value for cleanup.
+
+```bash
+wake_epoch=$(($(date +%s)+120))
+sudo -n /usr/local/libexec/opencode-unattend-wake arm "$wake_epoch"
+# Only if arm succeeds, and you are ready for a real sleep test:
+systemctl --no-ask-password --check-inhibitors=yes suspend
+# After the PC has actually woken (not immediately after systemctl returns):
+sudo -n /usr/local/libexec/opencode-unattend-wake cancel "$wake_epoch"
+```
+
+Confirm it woke without pressing the power button, the network reconnects, and your locked KDE session and running programs are intact. If it does not wake, manually wake it and leave timed suspension disabled. A successful timer creation alone does not demonstrate hardware compatibility. Then separately enable `allowLocalSuspend: true` and `wakeTestPassed: true` in trusted local plugin options, restart OpenCode and run a small integration test. The wakeTestPassed gate is a user assertion, not an automated hardware proof. If you also want shutdown, independently enable `allowLocalShutdown: true` and configure verification. No hardware test is run by a slash command in this preview.
+
+### Runtime safeguards
+
+- 15 minute minimum and 5 hour maximum quota-reset interval, 60 second wake buffer, 30 second cancellable pre-suspend countdown. Fresh quota information must confirm the same reset before arming sleep.
+- Weekly/monthly quota exhaustion takes precedence. Network and provider outages keep the original one-hour retry budget; they do not trigger timed sleep.
+- Screen must be locked **and** logind must report it idle, with no second active user session. Merely requesting power management is not permission to interrupt desktop activity. If KDE does not expose the expected idle/locked state, power actions are refused rather than guessed.
+- The power adapter checks known RTC alarm state and uses a systemd timer; it never clears a third-party alarm. This cannot prove that unrelated firmware or another application will not schedule an alarm concurrently.
+- Sleep/idle inhibitor is confirmed before work. Release happens only after a wake timer is armed; explicit OS inhibitor checks remain enabled. The adapter restores its inhibitor before further work. It does not disable screen locking or monitor blanking.
+- Actual suspend is inferred from a wall-clock versus monotonic-clock gap because `systemctl suspend` returns when enqueued. If no sleep is observed or cleanup is uncertain, pause safely. Large wall-clock jumps can affect this heuristic; live validation is required.
+- Expected wake: recheck quota and connectivity before inference. If network is unavailable, use bounded recovery. Repeated separate quota windows can each suspend once.
+- Early wake or refused sleep: suppress further suspension in the current quota window and disarm shutdown to protect a user who may have returned to the PC. Fall back to the original awake wait/pause rules. If sleep or timer cleanup is uncertain, pause immediately without shutdown. Explicit re-arming is possible after review. These are deliberately conservative changes from v0.1.0.
+- Poweroff retains a five-minute cancellation window and is also subject to locked/idle checks and system inhibitors. Manual stop never schedules shutdown. Other observed OpenCode activity disarms pending shutdown.
+- No automatic purchases, model changes, credential storage, auto-login, permanent power overrides, or forced power actions. No guaranteed detection of all unrelated workloads, downloads, VMs, other server instances or hardware failures: only enable when those can safely be interrupted.
+- If the process crashes after creating its timer, the fixed-purpose timer may still fire once at the planned time. It cannot run arbitrary code, suspend or shut down the machine. Inspect `systemctl list-timers --all` and cancel the known exact helper epoch if needed.
+
+## Checkpoints
+
+The plugin stores the original objective, session ID, selected model/agent, latest progress report, verification evidence, retry timestamps, reset time, and stop reason using OpenCode's plugin storage. Existing conversation and working-tree files remain in their normal locations. This is **not a backup, commit, or filesystem snapshot**. On a restart, open the same OpenCode session, select the original model and agent, and use `/unattended resume`. The plugin does not auto-resume after server restart; native server restart/continuity behavior is separate. Power loss during a write is not guaranteed recoverable.
+
+## Tests and limitations
+
+`node --test` runs 55 mocked controller, quota-policy, power-policy and Linux adapter tests, including simulated shutdown, timed suspension, multi-window recovery, early wake and inhibitor restoration. It does not contact the quota service, create a real wake timer, suspend or shut down the PC. `node --check index.js`, `node --check adapter.js` check syntax. Live SDK calls, credential integration ID, event order and delivery, storage persistence, compaction lifecycle, permission prompts, model resolution, suspend inhibition and systemd power management need end-to-end testing against your installed OpenCode version. The reviewer is a separate generation using the same model, not an independent external model; it can make mistakes, and only the configured verification command's actual exit status is deterministic. Review consumes Go quota. Quota is checked before each controller-initiated round, not before each individual tool/model step inside the agent. If quota is reached in a round the provider error is handled when execution settles. The plugin cannot guarantee preemption of an in-flight model request that hangs indefinitely. It intentionally does not auto-approve permissions or purchase credits. Multiple OpenCode server instances are not yet coordinated; run only one controller for a session.
+
+## Source references
+
+- OpenCode 2 server plugin API: https://opencode.ai/docs/build/plugins/server/
+- Plugin loading: https://opencode.ai/docs/build/plugins/
+- Go quota API: https://opencode.ai/docs/console/go/#usage
+- OpenCode API and event schemas: https://opencode.ai/docs/api
+- systemd timer WakeSystem: https://man.archlinux.org/man/systemd.timer.5.en
+- systemd inhibitor handling: https://man.archlinux.org/man/systemd-inhibit.1.en
+- systemctl sleep and inhibitor checks: https://man.archlinux.org/man/systemctl.1.en
+
+## Files
+
+- `policy.js`: pure quota, retry, error and shutdown policies.
+- `controller.js`: session-scoped controller, persistence and timers.
+- `adapter.js`: OpenCode SDK integration.
+- `power-policy.js`: combined power command parser and timed-suspension policy.
+- `linux-power.js`: Linux power guards, verified inhibitors, simulated-testable wake timer integration.
+- `opencode-unattend-wake`: optional narrowly scoped root-owned systemd wake timer helper.
+- `index.js`: plugin entry point.
+- `*.test.js`: simulated tests.
+
+> Repository bootstrap: the v0.2.0 implementation archive has not yet been imported. The installation instructions below/above describe the development preview, not a released package.
