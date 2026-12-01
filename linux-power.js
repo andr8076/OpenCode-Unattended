@@ -14,7 +14,7 @@ export function safeSessions(sessions,uid){
   if(users.length!==1)return false;
   const s=users[0];return s.User===String(uid)&&s.Remote==='no'&&s.Active==='yes'&&['wayland','x11'].includes(s.Type)&&s.LockedHint==='yes'&&s.IdleHint==='yes';
 }
-export function createLinuxPower({log=()=>{},run=async(p,a)=> (await exec(p,a,{timeout:15000,maxBuffer:65536,env:{...process.env,LC_ALL:'C'},shell:false})).stdout,read=readFile,delay=sleep,clock=Date.now,mono=()=>Number(process.hrtime.bigint()/1000000n),platform=process.platform,uid=process.getuid?.(),start=spawn}={}){
+export function createLinuxPower({log=()=>{},run=async(p,a)=> (await exec(p,a,{timeout:15000,maxBuffer:65536,env:{...process.env,LC_ALL:'C'},shell:false})).stdout,read=readFile,delay=sleep,clock=Date.now,mono=()=>Number(process.hrtime.bigint()/1000000n),platform=process.platform,uid=process.getuid?.(),start=spawn,otherWorkSafe=async()=>true}={}){
   const inhibitors=new Map();
   let working=false;
   async function hold(id){
@@ -33,7 +33,14 @@ export function createLinuxPower({log=()=>{},run=async(p,a)=> (await exec(p,a,{t
     }catch{return false;}
   }
   async function can(action){try{return (await run(BUSCTL,['--system','call','org.freedesktop.login1','/org/freedesktop/login1','org.freedesktop.login1.Manager',action==='shutdown'?'CanPowerOff':'CanSuspend'])).trim()==='s "yes"';}catch{return false;}}
-  async function powerSafe(action){return await desktopSafe()&&await can(action);}
+  async function otherInhibitorsSafe(id){
+    try{
+      const locks=JSON.parse(await run('/usr/bin/systemd-inhibit',['--list','--json=short']));
+      const own=inhibitors.get(id)?.pid;
+      return Array.isArray(locks)&&!locks.some(x=>x.who==='OpenCode Unattended'&&x.pid!==own);
+    }catch{return false;}
+  }
+  async function powerSafe(action,id){return await desktopSafe()&&await can(action)&&await otherInhibitorsSafe(id)&&await otherWorkSafe();}
   async function timedSuspend(s,wakeAt,guard,alive=guard){
     if(working||!guard()||!await desktopSafe()||!inhibitors.has(s.id))return {kind:'refused'};
     working=true;const epoch=Math.ceil(wakeAt/1000);let armed=false,result={kind:'refused'};
@@ -44,7 +51,7 @@ export function createLinuxPower({log=()=>{},run=async(p,a)=> (await exec(p,a,{t
       try{await run('/usr/bin/sudo',['-n',HELPER,'arm',String(epoch)]);armed=true;}catch{result={kind:'unsafe'};return result;}
       if(!guard()||!await desktopSafe())return result;
       await release(s.id);
-      if(!guard()||!await powerSafe('suspend')||!guard())return result;
+      if(!guard()||!await powerSafe('suspend',s.id)||!guard())return result;
       const beforeWall=clock(),beforeMono=mono();
       try{await run(SYSTEMCTL,['--no-ask-password','--check-inhibitors=yes','suspend']);}catch{result={kind:'unsafe'};return result;}
       // systemctl returns when queued, not when resumed. Observe the monotonic-vs-wall clock gap.
@@ -64,6 +71,6 @@ export function createLinuxPower({log=()=>{},run=async(p,a)=> (await exec(p,a,{t
       working=false;
     }
   }
-  async function poweroff(guard=()=>true){if(!await powerSafe('shutdown')||!guard())throw new Error('Poweroff safety check failed');await run(SYSTEMCTL,['--no-ask-password','--check-inhibitors=yes','poweroff']);}
+  async function poweroff(guard=()=>true,id){if(!await powerSafe('shutdown',id)||!guard())throw new Error('Poweroff safety check failed');await run(SYSTEMCTL,['--no-ask-password','--check-inhibitors=yes','poweroff']);}
   return {hold,release,powerSafe,poweroff,timedSuspend};
 }

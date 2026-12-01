@@ -1,13 +1,22 @@
-import {spawn} from 'node:child_process';
+import {spawn,execFile} from 'node:child_process';
+import {promisify} from 'node:util';
 import {readQuotaKey} from './key-file.js';
 import {createLinuxPower} from './linux-power.js';
 import {createController} from './controller.js';
 
+const exec=promisify(execFile);
+export function noActiveExecutions(output){
+  try{const data=JSON.parse(output).data;return !!data&&typeof data==='object'&&!Array.isArray(data)&&Object.keys(data).length===0;}catch{return false;}
+}
 const endpoint='https://opencode.ai/inference/go/v1/usage';
 const clean=value=>JSON.parse(JSON.stringify(value));
 
 export async function setup(ctx){
-  const abort=new AbortController();const reviewing=new Set();const power=createLinuxPower({log:msg=>console.error(`[unattended-local] ${msg}`)});
+  const abort=new AbortController();const reviewing=new Set();const power=createLinuxPower({log:msg=>console.error(`[unattended-local] ${msg}`),otherWorkSafe:async()=>{
+    // Query the managed server immediately before power actions, including sessions
+    // that began before this location's plugin was loaded. Fail closed on uncertainty.
+    try{const {stdout}=await exec('/usr/bin/opencode',['api','session.active'],{timeout:10000,maxBuffer:65536,shell:false});return noActiveExecutions(stdout);}catch{return false;}
+  }});
   const model=async id=>{const s=await ctx.session.get({sessionID:id});return s.model?.providerID&&s.model?.id?{...s.model,agent:s.agent??null}:null;};
   const sameModel=async s=>{const m=await model(s.id);return !!m&&m.providerID===s.model.providerID&&m.id===s.model.id&&(m.variant??null)===(s.model.variant??null)&&m.agent===s.model.agent;};
   async function key(){

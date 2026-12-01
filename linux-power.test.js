@@ -3,11 +3,12 @@ import {EventEmitter} from 'node:events';import {PassThrough} from 'node:stream'
 import {createLinuxPower,safeSessions,parseProperties} from './linux-power.js';
 const desktop={User:'1000',Class:'user',Type:'wayland',Remote:'no',Active:'yes',LockedHint:'yes',IdleHint:'yes'};
 const props=o=>Object.entries(o).map(([k,v])=>`${k}=${v}`).join('\n');
-function fixture({session=desktop,extra=false,alarm='',permission='yes',wake='normal',cleanupFail=false,armFail=false}={}){
+function fixture({session=desktop,extra=false,alarm='',permission='yes',wake='normal',cleanupFail=false,armFail=false,otherLock=false,otherWork=true}={}){
   let wall=1e9,mono=1e6;const calls=[];let wakeEpoch;
-  const power=createLinuxPower({platform:'linux',uid:1000,clock:()=>wall,mono:()=>mono,delay:async n=>{wall+=n;mono+=n;},read:async()=>alarm,
+  const power=createLinuxPower({platform:'linux',uid:1000,otherWorkSafe:async()=>otherWork,clock:()=>wall,mono:()=>mono,delay:async n=>{wall+=n;mono+=n;},read:async()=>alarm,
     start:(cmd,args)=>{calls.push(['hold',...args]);const p=new EventEmitter();p.exitCode=null;p.signalCode=null;p.stdin=new PassThrough();p.stdout=new PassThrough();p.kill=()=>{p.signalCode='SIGTERM';p.emit('exit',null,'SIGTERM');};p.stdin.on('finish',()=>{p.exitCode=0;calls.push(['release']);p.emit('exit',0);});queueMicrotask(()=>p.stdout.write('READY\n'));return p;},
     run:async(cmd,args)=>{calls.push([cmd,...args]);if(cmd.endsWith('loginctl')){if(args[0]==='list-sessions')return extra?'1 1000 a\n2 1001 b\n':'1 1000 a\n';return props(args[1]==='2'?{...desktop,User:'1001'}:session);}
+      if(cmd.endsWith('systemd-inhibit'))return JSON.stringify(otherLock?[{who:'OpenCode Unattended',pid:999}]:[]);
       if(cmd.endsWith('busctl'))return `s "${permission}"`;
       if(cmd.endsWith('sudo')){if(args[2]==='arm'){if(armFail)throw Error('arm failure');wakeEpoch=Number(args[3])*1000;}else if(cleanupFail)throw Error('cleanup failure');return '';}
       if(cmd.endsWith('systemctl')&&args.includes('suspend')){if(wake==='normal')wall=wakeEpoch;else if(wake==='early')wall+=120000;return '';}
@@ -21,3 +22,5 @@ test('OS permission refusal clears its timer and restores inhibitor without susp
 test('early wake distinguished from expected wake',async()=>{const f=fixture({wake:'early'});await f.power.hold('a');assert.equal((await f.power.timedSuspend({id:'a'},f.wakeAt,()=>true)).kind,'early');assert.ok(f.has('cancel'));await f.power.release('a');});
 test('no observed sleep or failed alarm cleanup makes state unsafe',async()=>{for(const opts of [{wake:'none'},{cleanupFail:true},{armFail:true}]){const f=fixture(opts);await f.power.hold('a');assert.equal((await f.power.timedSuspend({id:'a'},f.wakeAt,()=>true)).kind,'unsafe');await f.power.release('a');}});
 test('poweroff refuses activity and never bypasses inhibitors',async()=>{const f=fixture({session:{...desktop,IdleHint:'no'}});await assert.rejects(f.power.poweroff());assert.equal(f.has('poweroff'),false);const ok=fixture();await assert.rejects(ok.power.poweroff(()=>false));assert.equal(ok.has('poweroff'),false);await ok.power.poweroff();assert.equal(ok.has('poweroff','--check-inhibitors=yes','--no-ask-password'),true);});
+
+test('other unattended inhibitors and active managed-server work block power actions',async()=>{for(const opts of [{otherLock:true},{otherWork:false}]){const f=fixture(opts);await f.power.hold('a');assert.equal(await f.power.powerSafe('shutdown','a'),false);assert.equal((await f.power.timedSuspend({id:'a'},f.wakeAt,()=>true)).kind,'refused');assert.equal(f.has('suspend'),false);await f.power.release('a');}});

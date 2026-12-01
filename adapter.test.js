@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {setup} from './adapter.js';
+import {setup,noActiveExecutions} from './adapter.js';
 
 function fixture(){
   const commands=new Map(),hooks=new Map(),notices=[],tools=new Map();
@@ -38,3 +38,5 @@ test('ordinary sessions do not expose the unattended reporting tool or alter ret
     await f.hooks.get('retry')(retry);assert.deepEqual(retry.decision,{retry:true,delay:100});
   }finally{await close();}
 });
+
+test('managed-server activity check fails closed',()=>{assert.equal(noActiveExecutions('{"data":{}}'),true);for(const data of ['{}','null','bad','{"data":[]}','{"data":{"ses":{"type":"running"}}}'])assert.equal(noActiveExecutions(data),false);});
