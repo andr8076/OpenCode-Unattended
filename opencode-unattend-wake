@@ -1,0 +1,70 @@
+#!/usr/bin/python3 -I
+"""Root-owned, narrow systemd wake timer helper. Never suspends or powers off.
+Install only after reviewing; do not make a user-writable copy executable via sudo.
+"""
+import fcntl
+import os
+import re
+import subprocess
+import sys
+import time
+
+
+def run(*args, check=True):
+    return subprocess.run(args, check=check, text=True, capture_output=True,
+                          timeout=12, env={'PATH':'/usr/bin','LC_ALL':'C'})
+
+
+def main():
+    if os.geteuid() != 0 or len(sys.argv) != 3:
+        raise ValueError('Expected privileged arm/cancel and epoch')
+    uid = os.environ.get('SUDO_UID', '')
+    if not re.fullmatch(r'[1-9][0-9]{0,9}', uid):
+        raise ValueError('Must be called by an authorized non-root user via sudo')
+    action, raw = sys.argv[1:]
+    if action not in ('arm','cancel') or not re.fullmatch(r'[0-9]{1,12}', raw):
+        raise ValueError('Invalid action or timestamp')
+    epoch = int(raw)
+    prefix = f'opencode-unattend-wake-{uid}-'
+    unit = f'{prefix}{epoch}'
+    # Global cooperative lock: no second helper instance may schedule another alarm concurrently.
+    fd = os.open('/run/opencode-unattend-wake.lock', os.O_CREAT|os.O_RDWR|os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, 'w') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if action == 'cancel':
+            # Exact unit only, never cancel another application's timer. Missing/expired is fine.
+            result = run('/usr/bin/systemctl','show',unit+'.timer','-p','LoadState','--value',check=False)
+            if result.stdout.strip() == 'not-found':
+                return
+            if result.returncode or result.stdout.strip() != 'loaded':
+                raise RuntimeError('Cannot establish timer state')
+            run('/usr/bin/systemctl','stop',unit+'.timer')
+            return
+        if not 60 <= epoch-time.time() <= 5*3600+120:
+            raise ValueError('Wake time outside permitted window')
+        with open('/sys/class/rtc/rtc0/wakealarm', encoding='ascii') as alarm:
+            if alarm.read().strip() not in ('','0'):
+                raise RuntimeError('Existing RTC alarm; refusing to compete')
+        units = run('/usr/bin/systemctl','list-units','--all','--plain','--no-legend',
+                    'opencode-unattend-wake-*.timer').stdout.strip()
+        if units:
+            raise RuntimeError('Another unattended wake timer exists')
+        try:
+            run('/usr/bin/systemd-run','--unit='+unit,'--on-calendar=@'+str(epoch),
+                '--timer-property=WakeSystem=yes','--timer-property=AccuracySec=1s',
+                '--timer-property=RandomizedDelaySec=0','/usr/bin/true')
+            result=run('/usr/bin/systemctl','show',unit+'.timer','-p','WakeSystem','-p','ActiveState','-p','NextElapseUSecRealtime').stdout
+            props=dict(line.split('=',1) for line in result.splitlines() if '=' in line)
+            if props.get('WakeSystem')!='yes' or props.get('ActiveState')!='active' or props.get('NextElapseUSecRealtime') in (None,'','n/a'):
+                raise RuntimeError('Wake timer could not be verified')
+        except Exception:
+            run('/usr/bin/systemctl','stop',unit+'.timer',check=False)
+            raise
+
+
+if __name__ == '__main__':
+    try:
+        main()
+    except Exception as exc:
+        print(f'Wake helper refused: {type(exc).__name__}', file=sys.stderr)
+        sys.exit(1)

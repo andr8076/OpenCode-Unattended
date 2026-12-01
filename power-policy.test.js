@@ -1,0 +1,8 @@
+import test from 'node:test';import assert from 'node:assert/strict';
+import {POWER_DEFAULTS,parsePower,sleepDecision} from './power-policy.js';
+const now=1e9,cfg=POWER_DEFAULTS,s={autoSuspend:true};
+const body=delta=>({usage:{rolling:{status:'rate-limited',percent:100,resetsAt:new Date(now+delta).toISOString()},weekly:{status:'ok',percent:5},monthly:{status:'ok',percent:5}}});
+test('combined commands support start, resume and independent toggles',()=>{assert.deepEqual(parsePower('suspend on shutdown on -- Implement'),{flags:{suspend:true,shutdown:true},objective:'Implement'});assert.deepEqual(parsePower('shutdown off').flags,{shutdown:false});assert.equal(parsePower('suspend on -- resume').objective,'resume');});
+test('invalid, duplicate or incomplete controls never start an objective',()=>{for(const t of ['suspend maybe','shutdown','suspend on suspend off','shutdown on surprise on','shutdown on -- '])assert.equal(parsePower(t).error,true);});
+test('sleep default off and bounds inclusive',()=>{assert.equal(POWER_DEFAULTS.autoSuspend,false);assert.equal(sleepDecision(body(3600000),{},now,cfg),null);assert.equal(sleepDecision(body(899999),s,now,cfg),null);assert.equal(sleepDecision(body(18000001),s,now,cfg),null);assert.equal(sleepDecision(body(900000),s,now,cfg).wakeAt,now+960000);assert.equal(sleepDecision(body(18000000),s,now,cfg).wakeAt,now+18060000);});
+test('same reset not slept twice; malformed quotas never authorize sleep',()=>{const b=body(3600000);assert.equal(sleepDecision(b,{...s,lastSuspendReset:now+3600000},now,cfg),null);assert.equal(sleepDecision(b,{...s,suspendSuppressed:true},now,cfg),null);b.usage.weekly.percent='5';assert.equal(sleepDecision(b,s,now,cfg),null);});

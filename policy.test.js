@@ -1,0 +1,17 @@
+import test from 'node:test';import assert from 'node:assert/strict';
+import {quotaDecision, retryDecision, classify, canShutdown, reviewVerdict,HOUR,DEFAULTS} from './policy.js';
+const now=Date.parse('2026-12-01T04:00:00Z');
+const meter=(status='ok',delta=HOUR)=>({status,percent:status==='ok'?25:100,resetsAt:new Date(now+delta).toISOString()});
+const quota=(r=meter(),w=meter(),m=meter())=>({usage:{rolling:r,weekly:w,monthly:m}});
+test('all quotas available',()=>assert.equal(quotaDecision(quota(),now).kind,'go'));
+test('rolling reset under an hour',()=>assert.equal(quotaDecision(quota(meter('rate-limited',1800000)),now).kind,'wait'));
+test('rolling reset exactly one hour',()=>assert.equal(quotaDecision(quota(meter('rate-limited')),now).kind,'wait'));
+test('rolling reset over an hour',()=>assert.deepEqual(quotaDecision(quota(meter('rate-limited',HOUR+1)),now).shutdown,true));
+test('weekly takes priority over rolling',()=>assert.match(quotaDecision(quota(meter('rate-limited',1),meter('rate-limited')),now).reason,/weekly/));
+test('monthly exhaustion pauses',()=>assert.match(quotaDecision(quota(meter(),meter(),meter('rate-limited')),now).reason,/monthly/));
+test('unknown usage never schedules shutdown',()=>assert.equal(quotaDecision({},now).shutdown,false));
+test('invalid reset never schedules shutdown',()=>assert.equal(quotaDecision(quota({...meter('rate-limited'),resetsAt:'bad'}),now).shutdown,false));
+test('retry uses first timestamp, not latest',()=>{assert.equal(retryDecision(now,now+HOUR-100).until,now+HOUR);assert.equal(retryDecision(now,now+HOUR).kind,'pause');});
+test('classify network/provider/quota/payment/context/manual',()=>{for(const [e,result] of [[{message:'ECONNRESET'},'temporary'],[{status:503},'temporary'],[{status:429},'quota'],[{status:402},'payment'],[{type:'compaction.failed'},'compact'],[{type:'compaction.interrupted'},'manual'],[{status:401},'auth'],[{message:'unexpected'},'unknown']])assert.equal(classify(e),result);});
+test('shutdown off by default, only eligible explicit local actions',()=>{const flags={localAllowed:true,shutdownPending:true};const s={status:'completed',shutdownEligible:true};assert.equal(DEFAULTS.autoShutdown,false);assert.equal(canShutdown(s,flags),false);assert.equal(canShutdown({...s,autoShutdown:true},flags),true);assert.equal(canShutdown({...s,autoShutdown:true},{...flags,otherBusy:true}),false);assert.equal(canShutdown({...s,autoShutdown:true,status:'stopped'},flags),false);assert.equal(canShutdown({...s,autoShutdown:true},{...flags,localAllowed:false}),false);});
+test('completion requires strict verdict with evidence and passed tests',()=>{assert.equal(reviewVerdict('done').complete,false);assert.equal(reviewVerdict('{"complete":true,"tests":"failed","evidence":"enough words"}').complete,false);assert.equal(reviewVerdict('{"complete":true,"tests":"passed","evidence":"unit tests all passed"}').complete,true);});

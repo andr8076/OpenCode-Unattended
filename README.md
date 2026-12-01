@@ -134,5 +134,3 @@ The plugin stores the original objective, session ID, selected model/agent, late
 - `opencode-unattend-wake`: optional narrowly scoped root-owned systemd wake timer helper.
 - `index.js`: plugin entry point.
 - `*.test.js`: simulated tests.
-
-> Repository bootstrap: the v0.2.0 implementation archive has not yet been imported. The installation instructions below/above describe the development preview, not a released package.
