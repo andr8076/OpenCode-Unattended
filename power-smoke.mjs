@@ -35,8 +35,10 @@ try{
   await sleep(12000);
   if(!await otherWorkSafe())throw Error('Another OpenCode execution became active.');
   console.log('If it does not wake within three minutes of sleeping, wake it manually.');
-  await power.hold(id);
+  // logind reports CanSuspend=inhibited while our own sleep inhibitor is held.
+  // Check capability before acquiring it; the adapter rechecks after release.
   if(!await power.powerSafe('suspend',id))throw Error('Remaining desktop or power safety checks did not pass.');
+  await power.hold(id);
   const reset=Date.now()+120000;
   const model={providerID:'opencode-go',id:'local-test-fixture',agent:'build'};
   const io={...power,localAllowed:false,suspendAllowed:true,
