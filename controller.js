@@ -25,7 +25,15 @@ export function createController(io, settings={}) {
       schedule(s,cfg.shutdownDelayMs,async()=>{
         if(!canShutdown(s,{otherBusy:busy.size>0||otherActive(s.id),localAllowed:io.localAllowed,shutdownPending:true})){await io.release?.(s.id);return;}
         // No force, no sudo, no delayed OS shutdown outside this controller.
-        try{if(cancelled.has(s.id)||shutdownCancelled.has(s.id)||closed||!await (io.powerSafe?.('shutdown',s.id)??true)||cancelled.has(s.id)||shutdownCancelled.has(s.id)||otherActive(s.id)){await notify(s,'Shutdown cancelled: activity, permission or safety check.');return;} await io.poweroff(()=>!closed&&!cancelled.has(s.id)&&!shutdownCancelled.has(s.id)&&!otherActive(s.id)&&!busy.size,s.id);}catch{await notify(s,'Shutdown failed or was refused by the OS.');}
+        const guard=()=>!closed&&!cancelled.has(s.id)&&!shutdownCancelled.has(s.id)&&!otherActive(s.id)&&!busy.size;
+        try{
+          if(!guard()||!await (io.powerSafe?.('shutdown',s.id)??true)||!guard()){await notify(s,'Shutdown cancelled: activity, permission or safety check.');return;}
+          // Persist a disarmed checkpoint before the OS can terminate this process.
+          s.autoShutdown=false;s.shutdownEligible=false;await save(s);
+          await io.release?.(s.id);
+          if(!guard()){await notify(s,'Shutdown cancelled: new activity or manual cancellation.');return;}
+          await io.poweroff(guard,s.id);
+        }catch{await notify(s,'Shutdown failed or was refused by the OS.');}
         finally{s.autoShutdown=false;s.shutdownEligible=false;await save(s);await io.release?.(s.id);}
       },'shutdown');
     }else{await io.release?.(s.id);}
